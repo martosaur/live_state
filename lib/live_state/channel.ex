@@ -124,7 +124,8 @@ defmodule LiveState.Channel do
       end
 
       defp initialize_state(state, socket) do
-        encoded = Encoder.encode(state, @encoder_opts)
+        frozen_paths = Map.get(socket.assigns, :_frozen_paths, [])
+        encoded = state |> apply_frozen_paths(frozen_paths) |> Encoder.encode(@encoder_opts)
 
         socket
         |> assign(state_key(), state)
@@ -174,8 +175,23 @@ defmodule LiveState.Channel do
       def handle_event(_message, _payload, state), do: {:noreply, state}
 
       defp update_state(%{assigns: assigns} = socket, new_state) do
-        old_encoded = Map.fetch!(assigns, state_cache_key())
-        new_encoded = Encoder.encode(new_state, @encoder_opts)
+        frozen_paths = Map.get(assigns, :_frozen_paths, [])
+
+        old_encoded =
+          case Map.get(assigns, state_cache_key()) do
+            nil ->
+              assigns
+              |> Map.fetch!(state_key())
+              |> apply_frozen_paths(frozen_paths)
+              |> Encoder.encode(@encoder_opts)
+
+            cached ->
+              cached
+          end
+
+        new_encoded =
+          new_state |> apply_frozen_paths(frozen_paths) |> Encoder.encode(@encoder_opts)
+
         patch = @diff_function.(old_encoded, new_encoded)
 
         case patch do
@@ -195,6 +211,12 @@ defmodule LiveState.Channel do
              |> assign(state_version_key(), new_state_version)
              |> assign(state_cache_key(), new_encoded)}
         end
+      end
+
+      defp apply_frozen_paths(state, paths) do
+        Enum.reduce(paths, state, fn path, acc ->
+          update_in(acc, path, fn _ -> :_live_state_frozen end)
+        end)
       end
 
       defp increment_version(assigns) do
@@ -241,8 +263,10 @@ defmodule LiveState.Channel do
       end
 
       defp push_state_change(%{assigns: assigns} = socket) do
+        state = assigns |> Map.fetch!(state_key()) |> Encoder.encode(@encoder_opts)
+
         push(socket, "state:change", %{
-          state: Map.fetch!(assigns, state_cache_key()),
+          state: state,
           version: Map.fetch!(assigns, state_version_key())
         })
       end
